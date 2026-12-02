@@ -1,0 +1,105 @@
+@host = http://localhost:5000
+@sampleAuctionId = 11111111-1111-1111-1111-111111111111
+@endedAuctionId = 44444444-4444-4444-4444-444444444444
+@nonExistentId = 99999999-9999-9999-9999-999999999999
+
+### 1. GET trang chủ dịch vụ -> 200 OK
+GET {{host}}/
+Accept: application/json
+
+### 2. GET kiểm tra Health -> 200 OK
+GET {{host}}/health
+
+### 3. GET danh sách tất cả phiên đấu giá -> 200 OK
+GET {{host}}/auctions
+Accept: application/json
+
+### 4. GET danh sách phiên đang mở -> 200 OK
+GET {{host}}/auctions?status=Active
+Accept: application/json
+
+### 5. POST tạo phiên đấu giá hợp lệ -> 201 Created + header Location + SignalR AuctionCreated
+# @name createAuction
+POST {{host}}/auctions
+Content-Type: application/json
+
+{
+  "title": "Ban phim co Keychron Q1 Pro",
+  "description": "Phien dau gia kiem thu Tuan 2 SignalR",
+  "imageUrl": "",
+  "startingPrice": 3000000,
+  "stepPrice": 200000,
+  "startTime": "2026-12-01T00:00:00Z",
+  "endTime": "2026-12-31T23:59:59Z"
+}
+
+### 6. POST tạo phiên thiếu/sai dữ liệu -> 400 Bad Request
+POST {{host}}/auctions
+Content-Type: application/json
+
+{
+  "title": "",
+  "description": "Du lieu sai",
+  "startingPrice": -1000,
+  "stepPrice": 0,
+  "startTime": "2026-12-02T00:00:00Z",
+  "endTime": "2026-12-01T00:00:00Z"
+}
+
+### 7. POST đặt giá hợp lệ -> 201 Created + Location + SignalR BidAccepted toi nhom auction:{id}
+# @name placeBid
+POST {{host}}/auctions/{{sampleAuctionId}}/bids
+Content-Type: application/json
+
+{
+  "bidder": "SV_DTC245200155",
+  "amount": 72000000
+}
+
+### 8. GET đọc lại phiên đấu giá -> 200 OK (xác nhận CurrentPrice và UpdatedAt đã đổi)
+GET {{host}}/auctions/{{sampleAuctionId}}
+Accept: application/json
+
+### 9. GET lịch sử trả giá của phiên -> 200 OK
+GET {{host}}/auctions/{{sampleAuctionId}}/bids
+Accept: application/json
+
+### 10. POST đặt giá thấp hơn mức tối thiểu -> 400 Bad Request (BID_REJECTED)
+POST {{host}}/auctions/{{sampleAuctionId}}/bids
+Content-Type: application/json
+
+{
+  "bidder": "NguoiTraThap",
+  "amount": 50000000
+}
+
+### 11. POST đặt giá cho phiên đã kết thúc -> 400 Bad Request (AUCTION_ENDED)
+POST {{host}}/auctions/{{endedAuctionId}}/bids
+Content-Type: application/json
+
+{
+  "bidder": "NguoiChamChan",
+  "amount": 20000000
+}
+
+### 12. POST đặt giá cho phiên không tồn tại -> 404 Not Found (AUCTION_NOT_FOUND)
+POST {{host}}/auctions/{{nonExistentId}}/bids
+Content-Type: application/json
+
+{
+  "bidder": "SV001",
+  "amount": 10000000
+}
+
+### 13. GET chi tiết phiên ID không tồn tại -> 404 Not Found (AUCTION_NOT_FOUND)
+GET {{host}}/auctions/{{nonExistentId}}
+Accept: application/json
+
+### 14. POST kết thúc phiên đấu giá -> 200 OK + SignalR AuctionEnded toi nhom auction:{id}
+POST {{host}}/auctions/{{sampleAuctionId}}/end
+
+### 15. SignalR bắt tay negotiate đúng đường dẫn -> 200 OK + connectionId
+POST {{host}}/hubs/auction/negotiate?negotiateVersion=1
+
+### 16. SignalR bắt tay sai đường dẫn (/hub/ thay vì /hubs/) -> 404 Not Found
+POST {{host}}/hub/auction/negotiate?negotiateVersion=1
