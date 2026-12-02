@@ -1,6 +1,7 @@
 using Auction.RealtimeApi.Hubs;
 using Auction.RealtimeApi.Models;
 using Auction.RealtimeApi.Services;
+using Microsoft.AspNetCore.SignalR;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -18,20 +19,24 @@ builder.Services.AddCors(options =>
 // Dang ky dich vu SignalR (phai dat truoc builder.Build())
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<AuctionStore>();
+builder.Services.AddHostedService<AuctionExpirationWorker>();
 builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
 app.UseCors("AllowAll");
+app.UseStaticFiles();
 app.MapHealthChecks("/health");
 
-// 1. GET / : Thông tin dịch vụ
+// 1. GET / : Thông tin dịch vụ (200 OK)
 app.MapGet("/", () => Results.Ok(new ServiceInfoDto(
     "Auction.RealtimeApi",
     "2.0.0",
     "running",
     "De tai 10 - He thong dau gia truc tuyen (Tuan 2 - REST + SignalR)",
     DateTimeOffset.UtcNow)));
+
+app.MapGet("/ui", () => Results.Redirect("/index.html"));
 
 // 2. GET /auctions : Danh sách các phiên đấu giá
 app.MapGet("/auctions", (string? status, AuctionStore store) =>
@@ -58,25 +63,56 @@ app.MapGet("/auctions/{id:guid}", (Guid id, AuctionStore store) =>
         : Results.Ok(auction);
 });
 
-// 4. POST /auctions : Tạo phiên đấu giá mới
-app.MapPost("/auctions", (CreateAuctionRequest request, AuctionStore store) =>
+// 4. POST /auctions : Tạo phiên đấu giá mới & phát thông báo AuctionCreated tới tất cả client
+app.MapPost("/auctions", async (
+    CreateAuctionRequest request,
+    AuctionStore store,
+    IHubContext<AuctionHub> hubContext) =>
 {
     var (created, error) = store.CreateAuction(request);
     if (error is not null || created is null)
     {
         return Results.BadRequest(error);
     }
+
+    var msg = new AuctionCreatedMessage(
+        created.Id,
+        created.Title,
+        created.StartingPrice,
+        created.EndTime,
+        created.UpdatedAt);
+
+    Console.WriteLine($"[Push] Clients.All -> AuctionCreated ({created.Id})");
+    await hubContext.Clients.All.SendAsync("AuctionCreated", msg);
+
     return Results.Created($"/auctions/{created.Id}", created);
 });
 
-// 5. POST /auctions/{id}/bids : Đặt giá mới
-app.MapPost("/auctions/{id:guid}/bids", (Guid id, PlaceBidRequest request, AuctionStore store) =>
+// 5. POST /auctions/{id}/bids : Đặt giá mới -> lưu trước -> đẩy BidAccepted tới nhóm auction:{id}
+app.MapPost("/auctions/{id:guid}/bids", async (
+    Guid id,
+    PlaceBidRequest request,
+    AuctionStore store,
+    IHubContext<AuctionHub> hubContext) =>
 {
-    var (bid, _, error, statusCode) = store.PlaceBid(id, request);
-    if (error is not null || bid is null)
+    var (bid, updatedAuction, error, statusCode) = store.PlaceBid(id, request);
+    if (error is not null || bid is null || updatedAuction is null)
     {
         return statusCode == 404 ? Results.NotFound(error) : Results.BadRequest(error);
     }
+
+    var groupName = AuctionGroups.ForAuction(id);
+    var msg = new BidAcceptedMessage(
+        id,
+        bid.Id,
+        bid.Bidder,
+        bid.Amount,
+        updatedAuction.TotalBids,
+        updatedAuction.UpdatedAt);
+
+    Console.WriteLine($"[Push] {groupName} -> BidAccepted ({bid.Bidder}: {bid.Amount:N0})");
+    await hubContext.Clients.Group(groupName).SendAsync("BidAccepted", msg);
+
     return Results.Created($"/auctions/{id}/bids/{bid.Id}", bid);
 });
 
@@ -103,14 +139,29 @@ app.MapGet("/auctions/{id:guid}/bids/{bidId:guid}", (Guid id, Guid bidId, Auctio
         : Results.Ok(bid);
 });
 
-// 8. POST /auctions/{id}/end : Kết thúc phiên đấu giá và chốt người thắng
-app.MapPost("/auctions/{id:guid}/end", (Guid id, AuctionStore store) =>
+// 8. POST /auctions/{id}/end : Kết thúc phiên đấu giá -> lưu trước -> đẩy AuctionEnded tới nhóm auction:{id}
+app.MapPost("/auctions/{id:guid}/end", async (
+    Guid id,
+    AuctionStore store,
+    IHubContext<AuctionHub> hubContext) =>
 {
     var (ended, error, statusCode) = store.EndAuction(id);
     if (error is not null || ended is null)
     {
         return statusCode == 404 ? Results.NotFound(error) : Results.BadRequest(error);
     }
+
+    var groupName = AuctionGroups.ForAuction(id);
+    var msg = new AuctionEndedMessage(
+        ended.Id,
+        ended.Title,
+        ended.CurrentPrice,
+        ended.Winner,
+        ended.UpdatedAt);
+
+    Console.WriteLine($"[Push] {groupName} -> AuctionEnded (Winner: {ended.Winner ?? "Khong co"})");
+    await hubContext.Clients.Group(groupName).SendAsync("AuctionEnded", msg);
+
     return Results.Ok(ended);
 });
 
