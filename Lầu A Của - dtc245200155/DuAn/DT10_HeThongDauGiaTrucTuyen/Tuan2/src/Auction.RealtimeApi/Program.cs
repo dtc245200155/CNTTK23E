@@ -1,13 +1,28 @@
+using Auction.RealtimeApi.Hubs;
 using Auction.RealtimeApi.Models;
 using Auction.RealtimeApi.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("AllowAll", policy =>
+    {
+        policy.SetIsOriginAllowed(_ => true)
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .AllowCredentials();
+    });
+});
+
+// Dang ky dich vu SignalR (phai dat truoc builder.Build())
+builder.Services.AddSignalR();
 builder.Services.AddSingleton<AuctionStore>();
 builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
+app.UseCors("AllowAll");
 app.MapHealthChecks("/health");
 
 // 1. GET / : Thông tin dịch vụ
@@ -98,5 +113,8 @@ app.MapPost("/auctions/{id:guid}/end", (Guid id, AuctionStore store) =>
     }
     return Results.Ok(ended);
 });
+
+// Anh xa SignalR Hub tai /hubs/auction
+app.MapHub<AuctionHub>("/hubs/auction");
 
 app.Run();
