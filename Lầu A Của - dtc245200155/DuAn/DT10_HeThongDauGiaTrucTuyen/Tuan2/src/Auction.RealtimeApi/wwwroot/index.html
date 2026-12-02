@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Đấu giá Trực tuyến Realtime (Tuần 2 - SignalR)</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { background: #f8fafc; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .hero { background: linear-gradient(135deg, #0f172a, #1e3a8a); color: #fff; padding: 1.75rem 0; }
+    .price-text { font-size: 1.35rem; font-weight: 700; color: #dc2626; }
+    .flash-green { animation: flashGreen 1.2s ease-out; }
+    @keyframes flashGreen {
+      0% { background-color: #bbf7d0; transform: scale(1.04); }
+      100% { background-color: transparent; transform: scale(1); }
+    }
+    .log-box { background: #0f172a; color: #e2e8f0; font-family: monospace; font-size: 0.85rem; height: 220px; overflow-y: auto; border-radius: 8px; padding: 12px; }
+  </style>
+</head>
+<body>
+  <header class="hero mb-4">
+    <div class="container d-flex justify-content-between align-items-center flex-wrap gap-3">
+      <div>
+        <h3 class="mb-1">Hệ thống Đấu giá Trực tuyến — Tuần 2 (REST + SignalR)</h3>
+        <div class="text-white-50 small">Sinh viên: Lầu A Của (dtc245200155) · Đề tài 10 · Hub: <code>/hubs/auction</code></div>
+      </div>
+      <div>
+        <span id="connStatus" class="badge bg-warning text-dark px-3 py-2">Đang kết nối SignalR...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container pb-5">
+    <div class="row g-3 mb-4">
+      <div class="col-md-4">
+        <div class="card shadow-sm p-3">
+          <label class="form-label fw-semibold">Tên người đấu giá</label>
+          <input id="bidderInput" class="form-control" value="WebUser_01">
+        </div>
+      </div>
+      <div class="col-md-8">
+        <div class="card shadow-sm p-3">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="fw-semibold">Nhật ký sự kiện SignalR Realtime</span>
+            <button class="btn btn-sm btn-outline-secondary" onclick="loadAuctions()">Đồng bộ lại bằng REST (GET)</button>
+          </div>
+          <div id="logBox" class="log-box"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="auctionList" class="row g-4"></div>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+  <script>
+    const logBox = document.getElementById("logBox");
+    const connStatus = document.getElementById("connStatus");
+    let auctions = [];
+    const watchedIds = new Set();
+
+    function appendLog(msg) {
+      const time = new Date().toLocaleTimeString("vi-VN");
+      const line = document.createElement("div");
+      line.textContent = `[${time}] ${msg}`;
+      logBox.prepend(line);
+    }
+
+    function formatVnd(amount) {
+      return Number(amount).toLocaleString("vi-VN") + " VND";
+    }
+
+    const connection = new signalR.HubConnectionBuilder()
+      .withUrl("/hubs/auction")
+      .withAutomaticReconnect()
+      .build();
+
+    connection.on("SystemMessage", msg => appendLog(`[System] ${msg}`));
+    connection.on("WatchedAuction", msg => appendLog(`[Caller] ${msg}`));
+    connection.on("GroupMessage", msg => appendLog(`[Group] ${msg}`));
+
+    connection.on("AuctionCreated", msg => {
+      appendLog(`[All] Phiên mới: ${msg.title}`);
+      loadAuctions();
+    });
+
+    connection.on("BidAccepted", msg => {
+      appendLog(`[BidAccepted] ${msg.bidder} trả ${formatVnd(msg.newPrice)} cho ${msg.auctionId.slice(0, 8)}...`);
+      const target = auctions.find(a => a.id === msg.auctionId);
+      if (target) {
+        target.currentPrice = msg.newPrice;
+        target.currentWinner = msg.bidder;
+        target.totalBids = msg.totalBids;
+        target.updatedAt = msg.updatedAt;
+        renderAuctions(msg.auctionId);
+      }
+    });
+
+    connection.on("AuctionEnded", msg => {
+      appendLog(`[AuctionEnded] Phiên ${msg.title} đã kết thúc! Winner: ${msg.winner || "Không có"}`);
+      loadAuctions();
+    });
+
+    connection.onreconnecting(() => {
+      connStatus.className = "badge bg-warning text-dark px-3 py-2";
+      connStatus.textContent = "Đang kết nối lại SignalR...";
+      appendLog("[Lifecycle] Mất kết nối, đang thử lại...");
+    });
+
+    connection.onreconnected(async () => {
+      connStatus.className = "badge bg-success px-3 py-2";
+      connStatus.textContent = "SignalR Đã kết nối lại";
+      appendLog("[Lifecycle] Đã kết nối lại, tham gia lại nhóm và đồng bộ REST...");
+      for (const id of watchedIds) {
+        await connection.invoke("WatchAuction", id);
+      }
+      await loadAuctions();
+    });
+
+    async function loadAuctions() {
+      const resp = await fetch("/auctions");
+      auctions = await resp.json();
+      renderAuctions();
+    }
+
+    function renderAuctions(flashId = null) {
+      const container = document.getElementById("auctionList");
+      container.innerHTML = auctions.map(a => {
+        const isWatched = watchedIds.has(a.id);
+        const isActive = a.statusName === "Active";
+        const nextMin = a.totalBids > 0 ? a.currentPrice + a.stepPrice : a.startingPrice;
+        return `
+          <div class="col-md-6">
+            <div class="card shadow-sm h-100 ${flashId === a.id ? 'flash-green' : ''}">
+              <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-start mb-2">
+                  <h5 class="card-title mb-0">${a.title}</h5>
+                  <span class="badge ${isActive ? 'bg-success' : 'bg-secondary'}">${a.statusName}</span>
+                </div>
+                <p class="text-muted small mb-2">${a.description}</p>
+                <div class="price-text mb-1">${formatVnd(a.currentPrice)}</div>
+                <div class="small text-secondary mb-3">
+                  Dẫn đầu/Thắng: <strong>${a.currentWinner || a.winner || "Chưa có"}</strong> · Lượt: ${a.totalBids} · Bước giá: ${formatVnd(a.stepPrice)}
+                </div>
+                <div class="mt-auto d-flex flex-wrap gap-2">
+                  <button class="btn btn-sm ${isWatched ? 'btn-outline-danger' : 'btn-outline-primary'}"
+                          onclick="toggleWatch('${a.id}')">
+                    ${isWatched ? 'Ngừng theo dõi (Leave)' : 'Theo dõi nhóm (WatchAuction)'}
+                  </button>
+                  ${isActive ? `
+                    <button class="btn btn-sm btn-primary" onclick="placeBid('${a.id}', ${nextMin})">
+                      Đặt giá ${formatVnd(nextMin)}
+                    </button>
+                    <button class="btn btn-sm btn-outline-dark" onclick="endAuction('${a.id}')">
+                      Chốt phiên (End)
+                    </button>
+                  ` : ''}
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    async function toggleWatch(id) {
+      if (watchedIds.has(id)) {
+        await connection.invoke("StopWatchingAuction", id);
+        watchedIds.delete(id);
+      } else {
+        await connection.invoke("WatchAuction", id);
+        watchedIds.add(id);
+      }
+      renderAuctions();
+    }
+
+    async function placeBid(id, amount) {
+      const bidder = document.getElementById("bidderInput").value.trim() || "WebUser";
+      if (!watchedIds.has(id)) {
+        await toggleWatch(id);
+      }
+      const resp = await fetch(`/auctions/${id}/bids`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bidder, amount })
+      });
+      if (!resp.ok) {
+        const err = await resp.json();
+        appendLog(`[REST Lỗi ${resp.status}] ${err.message}`);
+      }
+    }
+
+    async function endAuction(id) {
+      await fetch(`/auctions/${id}/end`, { method: "POST" });
+    }
+
+    (async () => {
+      try {
+        await connection.start();
+        connStatus.className = "badge bg-success px-3 py-2";
+        connStatus.textContent = "SignalR Đã kết nối";
+        appendLog("Đã kết nối SignalR tới /hubs/auction");
+      } catch (e) {
+        connStatus.className = "badge bg-danger px-3 py-2";
+        connStatus.textContent = "Lỗi kết nối SignalR";
+        appendLog("Lỗi kết nối: " + e);
+      }
+      await loadAuctions();
+    })();
+  </script>
+</body>
+</html>
